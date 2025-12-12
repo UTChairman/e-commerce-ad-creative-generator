@@ -25,14 +25,14 @@ class AdCreativeGenerator:
             padding='max_length'
         ).to(self.device)
         
+        
         # Generate
         with torch.no_grad():
             outputs = self.model.generate(
                 inputs['input_ids'],
                 max_length=max_length,
                 num_beams=4,
-                early_stopping=True,
-                temperature=0.7
+                early_stopping=True
             )
         
         # Decode
