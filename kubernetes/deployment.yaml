@@ -16,7 +16,8 @@ spec:
     spec:
       containers:
       - name: api
-        image: umartanvir/ad-generator-api:latest
+        image: umartanvir/ad-generator-api:v3
+        imagePullPolicy: Always
         ports:
         - containerPort: 8000
         env:
