@@ -1,0 +1,6 @@
+Training Metadata
+==================================================
+training_date: 2025-12-14T10:40:29.790838
+data_source: products_processed.csv
+model: T5-small
+status: prepared
