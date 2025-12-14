@@ -1,7 +1,7 @@
 # E-Commerce Ad Creative Generator with MLOps Pipeline
 
 ## Project Overview
-This project automatically generates marketing creatives for e-commerce products using a T5 language model, with a complete MLOps pipeline including containerization, cloud deployment, data orchestration, and real-time monitoring.
+This project automatically generates marketing creatives for e-commerce products using a T5 language model, with a complete MLOps pipeline including containerization, cloud deployment, data orchestration, and real-time monitoring with Slack alerts.
 
 ## Author
 **UTChairman** - MLOPS Fall 2025
@@ -18,7 +18,7 @@ This project automatically generates marketing creatives for e-commerce products
 |---------|-----|-------------|-------------|
 | **API Service** | http://159.89.216.143 | N/A | Main API endpoint |
 | **API Documentation** | http://159.89.216.143/docs | N/A | Interactive Swagger UI |
-| **Grafana Dashboards** | http://159.89.218.29 | admin / admin123 | Real-time monitoring |
+| **Grafana Dashboards** | http://159.89.218.29 | admin / admin123 | Real-time monitoring with Slack alerts |
 | **Prometheus Metrics** | http://45.55.101.2 | N/A | Metrics collection |
 | **Raw Metrics Endpoint** | http://159.89.216.143/metrics | N/A | Prometheus format |
 
@@ -62,9 +62,9 @@ This project automatically generates marketing creatives for e-commerce products
 │  │         └────────┬─────────┘                                │ │
 │  │                  │                                           │ │
 │  │         ┌────────▼─────────┐                                │ │
-│  │         │    Grafana       │                                │ │
-│  │         │  159.89.218.29   │                                │ │
-│  │         └──────────────────┘                                │ │
+│  │         │    Grafana       │    ┌──────────────┐            │ │
+│  │         │  159.89.218.29   │───▶│ Slack Alerts │            │ │
+│  │         └──────────────────┘    └──────────────┘            │ │
 │  └──────────────────────────────────────────────────────────────┘ │
 └─────────────────────────────────────────────────────────────────┘
 
@@ -116,6 +116,9 @@ e-commerce-ad-creative-generator-UTChairman/
 │   │   └── ad-generator-dashboard.json  # Custom dashboard definition
 │   └── prometheus/
 │       └── prometheus-config.yaml # Scrape configuration
+├── mlruns/                        # MLflow experiment tracking
+├── models/                        # T5 model files
+│   └── t5-ad-generator/
 ├── src/
 │   ├── api/
 │   │   ├── __init__.py
@@ -125,7 +128,8 @@ e-commerce-ad-creative-generator-UTChairman/
 │   └── model/
 │       ├── __init__.py
 │       ├── train.py               # Model download/setup script
-│       └── inference.py           # Ad generation logic
+│       ├── inference.py           # Ad generation logic
+│       └── log_metadata_only.py   # MLflow logging script
 ├── .dockerignore                  # Docker build exclusions
 ├── .env                           # Environment variables for Airflow
 ├── .gitignore                     # Git exclusions
@@ -165,7 +169,8 @@ e-commerce-ad-creative-generator-UTChairman/
 
 ### Monitoring & Observability
 - **Prometheus** - Metrics collection and storage
-- **Grafana** - Metrics visualization
+- **Grafana** - Metrics visualization with alerting
+- **Slack** - Alert notifications
 - **prometheus-client** - Python metrics library
 
 ### CI/CD & Version Control
@@ -297,7 +302,7 @@ generation_success_total 1247.0
 - Query interface available
 - Data retention: 15 days
 
-**Grafana (Dashboards):** http://159.89.218.29
+**Grafana (Dashboards & Alerts):** http://159.89.218.29
 - **Login:** admin / admin123
 - **Dashboard:** "Ad Generator API Metrics"
 - **Real-time visualization of:**
@@ -306,6 +311,10 @@ generation_success_total 1247.0
   - Successful vs failed generations (stats)
   - API latency 95th percentile (graph)
 - **Auto-refresh:** Every 5 seconds
+- **Alerts configured:**
+  - ⚠️ High API Failure Rate (> 0.5 failures/min)
+  - ⚠️ High API Latency (95th percentile > 2s)
+- **Alert channel:** Slack notifications to team workspace
 
 **API Metrics Endpoint:** http://159.89.216.143/metrics
 - Prometheus-format metrics
@@ -322,8 +331,10 @@ API (Port 8000)
 Prometheus (Port 9090) 
     ↓ Scrapes & stores metrics every 15s
 Grafana (Port 3000) 
-    ↓ Visualizes metrics in dashboards
-User Dashboard (Browser)
+    ↓ Visualizes metrics & triggers alerts
+Slack Webhook
+    ↓ Receives alert notifications
+Team Workspace
 ```
 
 ### Key Metrics Tracked
@@ -332,6 +343,44 @@ User Dashboard (Browser)
 - **Latency:** p50, p95, p99 response times
 - **Error Rate:** Failed requests by endpoint
 - **Throughput:** Requests per minute
+
+### Alert Rules
+1. **High Failure Rate Alert:**
+   - Trigger: > 0.5 failures per minute
+   - Action: Immediate Slack notification
+   - Severity: Warning
+   
+2. **High Latency Alert:**
+   - Trigger: 95th percentile > 2 seconds
+   - Action: Immediate Slack notification
+   - Severity: Warning
+
+---
+
+## 🧪 MLflow Experiment Tracking
+
+**MLflow Tracking (Local):**
+- Tracking URI: `file:./mlruns`
+- Experiments stored locally in ./mlruns directory
+- Run `mlflow ui --host 0.0.0.0 --port 5000` to view
+
+**Logged Information:**
+- **Model parameters:** vocab_size, d_model, num_layers
+- **Model metrics:** size (230.83 MB), parameter count (60.5M)
+- **Training artifacts:** model files, config, tokenizer
+- **Tags:** stage=production, deployment=kubernetes, author=UTChairman
+
+**Example experiment run:**
+- **Experiment:** ad-generator-training
+- **Run ID:** 55e47517c8fd4e2ca3a0a33e5bfeb1ab
+- **Model:** T5-small (242M parameters)
+- **Artifacts:** Complete model directory with weights and config
+
+**View experiments locally:**
+```bash
+mlflow ui --host 0.0.0.0 --port 5000
+# Access at http://localhost:5000
+```
 
 ---
 
@@ -600,6 +649,14 @@ docker compose restart
 docker compose logs -f airflow-scheduler
 ```
 
+### Slack alerts not working
+```bash
+# In Grafana, test the contact point
+# Check Slack webhook URL is correct
+# Verify Slack app has proper permissions
+# Check alert rules are enabled
+```
+
 ---
 
 ## 💰 Cost Management
@@ -647,8 +704,9 @@ docker compose logs -f airflow-scheduler
 - ✅ Docker containerization
 - ✅ Cloud Kubernetes deployment (DigitalOcean)
 - ✅ Prometheus metrics collection
-- ✅ Grafana live dashboards
+- ✅ Grafana live dashboards with Slack alerts
 - ✅ Apache Airflow data pipelines (2 DAGs)
+- ✅ MLflow experiment tracking (local)
 - ✅ Health checks and monitoring
 - ✅ Horizontal Pod Autoscaler
 - ✅ LoadBalancer with public IP
@@ -673,14 +731,14 @@ docker compose logs -f airflow-scheduler
 - ✅ Request/latency tracking
 - ✅ Success/failure monitoring
 - ✅ Auto-refresh dashboards (5s)
+- ✅ Slack alert notifications
 
 ### 🔄 Ready But Not Deployed
 - 🔄 CI/CD with GitHub Actions (requires billing setup)
-- 🔄 MLflow UI deployment
 - 🔄 Model fine-tuning on custom data
 
 ### 📈 Future Enhancements
-- ⏳ Alerting rules in Prometheus
+- ⏳ Advanced alerting rules (PagerDuty, email)
 - ⏳ A/B testing framework
 - ⏳ Rate limiting
 - ⏳ API authentication
@@ -741,9 +799,11 @@ This project is for educational purposes as part of MLOPS Fall 2025 coursework.
 - ✅ **Production-ready MLOps pipeline** deployed to cloud
 - ✅ **Live API** serving predictions with <500ms latency
 - ✅ **Real-time monitoring** with Grafana dashboards
+- ✅ **Automated alerts** via Slack integration
 - ✅ **Automated data pipelines** with Apache Airflow
 - ✅ **High availability** with 2 replicas and auto-scaling
 - ✅ **Complete observability** with Prometheus metrics
+- ✅ **Experiment tracking** with MLflow
 - ✅ **Professional documentation** and clean code structure
 
 ---
@@ -752,6 +812,7 @@ This project is for educational purposes as part of MLOPS Fall 2025 coursework.
 **Status:** ✅ Production Ready  
 **Deployment:** 🌐 Live on DigitalOcean Cloud  
 **Monitoring:** 📊 Real-time dashboards active  
+**Alerting:** 🚨 Slack notifications enabled
 
 ---
 
