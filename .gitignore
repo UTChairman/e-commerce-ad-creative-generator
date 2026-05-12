@@ -51,6 +51,11 @@ airflow-webserver.pid
 *.tmp
 *.temp
 
+# Secrets and local env (never push API keys, tokens, or passwords)
+.env
+.env.*
+!.env.example
+
 # Data (keep structure, ignore large files)
 *.csv
 !data/products.csv

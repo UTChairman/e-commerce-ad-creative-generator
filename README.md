@@ -1,825 +1,365 @@
-# E-Commerce Ad Creative Generator with MLOps Pipeline
+# E-Commerce Ad Creative Generator — Production-Style MLOps Platform
 
-## Project Overview
-This project automatically generates marketing creatives for e-commerce products using a T5 language model, with a complete MLOps pipeline including containerization, cloud deployment, data orchestration, and real-time monitoring with Slack alerts.
+End-to-end reference implementation for **serving a generative ML model** (Google **T5-small** via Hugging Face) behind a **FastAPI** service, packaged for **Docker** and **Kubernetes**, with **metrics, dashboards, autoscaling, workflow orchestration**, and **CI/CD** automation. Built as a capstone-style project demonstrating how ML capabilities are delivered reliably in a cloud-native environment.
 
-## Author
-**UTChairman** - MLOPS Fall 2025
+**Audience:** Hiring managers and recruiters screening for **MLOps**, **DevOps**, **Platform / SRE**, and **Cloud Engineering** roles — this README maps the repository to concrete, interview-ready competencies.
 
 ---
 
-## 🚀 Live Deployment
+## At a glance
 
-**Status:** ✅ **PRODUCTION - LIVE ON CLOUD**
-
-### Live Services
-
-| Service | URL | Credentials | Description |
-|---------|-----|-------------|-------------|
-| **API Service** | http://159.89.216.143 | N/A | Main API endpoint |
-| **API Documentation** | http://159.89.216.143/docs | N/A | Interactive Swagger UI |
-| **Grafana Dashboards** | http://159.89.218.29 | admin / admin123 | Real-time monitoring with Slack alerts |
-| **Prometheus Metrics** | http://45.55.101.2 | N/A | Metrics collection |
-| **Raw Metrics Endpoint** | http://159.89.216.143/metrics | N/A | Prometheus format |
-
-### Deployment Details
-- **Platform:** DigitalOcean Kubernetes (DOKS)
-- **Region:** NYC3 (New York)
-- **Cluster:** ad-generator-cluster
-- **Nodes:** 2 x Basic (2GB RAM / 1 vCPU each)
-- **API Replicas:** 2 pods with auto-scaling
-- **Docker Image:** umartanvir/ad-generator-api:v3
-- **Monthly Cost:** $24 (covered by $200 credit = 8+ months free)
+| Dimension | What is demonstrated |
+|-----------|----------------------|
+| **Machine learning** | Text generation with **T5** (conditional generation), tokenizer lifecycle, CPU/GPU-aware inference, beam search decoding |
+| **MLOps** | Model artifact layout, optional **MLflow** tracking, **Airflow** DAGs for data validation and training-data preparation, reproducible container images |
+| **DevOps** | **Docker** multi-stage-style dependency layering, **GitHub Actions** (lint, test smoke, build/push), **kubectl** rollout patterns |
+| **Cloud** | **Kubernetes** workloads on **DigitalOcean Kubernetes (DOKS)**-compatible manifests: Deployment, LoadBalancer Service, **HPA** |
+| **Observability** | **Prometheus** scrape config, **`prometheus_client`** instrumentation in Python, **Grafana** dashboard provisioning |
 
 ---
 
-## 🏗️ Architecture
+## Competency map (for recruiters)
+
+This project shows you can work across the **ML product boundary**: not only training or-only deployment, but **how inference is shipped, observed, and operated**.
+
+### MLOps
+
+- **Model serving:** Load model at API startup; fail-fast health semantics when the model is unavailable (`503` on `/health` and `/generate` when `generator is None`).
+- **Inference engineering:** Structured prompt template alignment between Airflow-prepared training pairs and runtime (`generate ad for: {product} - {description}`).
+- **Data pipelines:** Scheduled DAGs for validation, preprocessing, statistics, training-example materialization, and metadata logging.
+- **Experimentation hooks:** `mlflow` in dependencies; local tracking convention (`mlruns/`, gitignored) as described in project docs.
+- **Honest scope:** The training DAG **prepares** supervised pairs and metadata; the bundled `train.py` **materializes pretrained `t5-small`** for local serving. A full fine-tune loop can plug into the same artifact and CI patterns — the repo emphasizes **operational wiring** first.
+
+### DevOps
+
+- **Containerization:** Application image with pinned ML stack; separation of fast vs heavy dependency installs in `Dockerfile`.
+- **CI/CD:** GitHub Actions workflow: **flake8**, import smoke test, **Docker Buildx**, registry push, **DigitalOcean `doctl`**, `kubectl apply`, rollout restart, status verification.
+- **Configuration as code:** Kubernetes YAML, Prometheus ConfigMap, Grafana provisioning files version-controlled.
+- **Quality gates:** Lint stage fails on selected error classes; complexity/line-length reported as warnings.
+
+### Cloud & platform engineering
+
+- **Kubernetes primitives:** Deployment (replicas, probes, resource requests/limits), ClusterIP/LoadBalancer exposure pattern, autoscaling policy.
+- **Health & readiness:** HTTP probes against `/health` aligned with how orchestrators route traffic.
+- **Observability stack:** Metrics exposition on `/metrics`, central scrape, dashboard JSON as code.
+- **Cost / scale awareness:** HPA min/max replicas, CPU and memory utilization targets — shows understanding of **horizontal scale** vs vertical limits.
+
+---
+
+## Architecture
+
+### High-level data and control flow
+
+```mermaid
+flowchart TB
+  subgraph dev["Developer workflow"]
+    GH[GitHub Actions]
+    DH[Docker Hub]
+    GH --> DH
+  end
+
+  subgraph k8s["Kubernetes cluster"]
+    LB[LoadBalancer Service]
+    API1[API Pod]
+    API2[API Pod]
+    HPA[HPA]
+    LB --> API1
+    LB --> API2
+    HPA --> API1
+    HPA --> API2
+    PROM[Prometheus]
+    GRAF[Grafana]
+    PROM --> GRAF
+    PROM -->|scrape /metrics| LB
+  end
+
+  subgraph local["Local / scheduled pipelines"]
+    AF[Airflow scheduler / workers]
+    PG[(PostgreSQL)]
+    RD[(Redis)]
+    AF --> PG
+    AF --> RD
+    AF -->|read/write data| DATA[(data/ volumes)]
+  end
+
+  DH -->|pull image| API1
+  GH -->|kubectl apply| k8s
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                        DigitalOcean Cloud                        │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │              Kubernetes Cluster (NYC3)                      │ │
-│  │                                                              │ │
-│  │  ┌──────────────┐      ┌──────────────┐                    │ │
-│  │  │ Ad Generator │      │ Ad Generator │                    │ │
-│  │  │   API Pod 1  │      │   API Pod 2  │   (Auto-scaling)  │ │
-│  │  │   (T5 Model) │      │   (T5 Model) │                    │ │
-│  │  └──────┬───────┘      └──────┬───────┘                    │ │
-│  │         └────────┬─────────────┘                            │ │
-│  │                  │                                           │ │
-│  │         ┌────────▼─────────┐                                │ │
-│  │         │   LoadBalancer   │                                │ │
-│  │         │  159.89.216.143  │                                │ │
-│  │         └────────┬─────────┘                                │ │
-│  │                  │                                           │ │
-│  │         ┌────────▼─────────┐                                │ │
-│  │         │   /metrics       │                                │ │
-│  │         └────────┬─────────┘                                │ │
-│  │                  │                                           │ │
-│  │         ┌────────▼─────────┐                                │ │
-│  │         │   Prometheus     │                                │ │
-│  │         │   45.55.101.2    │                                │ │
-│  │         └────────┬─────────┘                                │ │
-│  │                  │                                           │ │
-│  │         ┌────────▼─────────┐                                │ │
-│  │         │    Grafana       │    ┌──────────────┐            │ │
-│  │         │  159.89.218.29   │───▶│ Slack Alerts │            │ │
-│  │         └──────────────────┘    └──────────────┘            │ │
-│  └──────────────────────────────────────────────────────────────┘ │
-└─────────────────────────────────────────────────────────────────┘
 
-┌─────────────────────────────────────────────────────────────────┐
-│                      Local Development                           │
-│  ┌──────────────────────────────────────────────────────────┐   │
-│  │              Docker Compose (Airflow)                     │   │
-│  │  ┌─────────────┐  ┌──────────────┐  ┌─────────────┐     │   │
-│  │  │  Webserver  │  │   Scheduler  │  │   Worker    │     │   │
-│  │  └─────────────┘  └──────────────┘  └─────────────┘     │   │
-│  │  ┌─────────────┐  ┌──────────────┐                       │   │
-│  │  │  Postgres   │  │    Redis     │                       │   │
-│  │  └─────────────┘  └──────────────┘                       │   │
-│  └──────────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────────┘
-```
+### Request path (inference)
+
+1. Client hits **LoadBalancer** → **Service** (`port 80` → `targetPort 8000`).
+2. **FastAPI** (`src/api/main.py`) validates JSON with **Pydantic**.
+3. **`AdCreativeGenerator`** (`src/model/inference.py`) tokenizes input, runs **T5** generation (beam search), decodes text.
+4. **Prometheus** metrics updated: request counts, latency histogram, generation success/failure counters.
+
+### ML lifecycle (as implemented in this repo)
+
+| Stage | Implementation |
+|-------|----------------|
+| **Data** | `data/products.csv` sample catalog; Airflow DAGs validate and preprocess |
+| **Training prep** | `model_training_pipeline` DAG builds input/target pairs → `training_data.csv` |
+| **Model binary** | `src/model/train.py` downloads **Hugging Face `t5-small`** → `./models/t5-ad-generator` (gitignored; required for local/container run) |
+| **Serving** | FastAPI + Uvicorn; model loaded on startup |
+| **Monitoring** | `prometheus_client` + Grafana dashboards |
 
 ---
 
-## 📁 Project Structure
+## Technology stack
+
+### Application & ML
+
+| Component | Technology | Version (see `requirements.txt`) |
+|-----------|------------|----------------------------------|
+| API framework | **FastAPI** | 0.104.1 |
+| ASGI server | **Uvicorn** | 0.24.0 |
+| Validation | **Pydantic** | 2.5.0 |
+| Model | **T5** (`T5ForConditionalGeneration`) | via **Transformers** 4.35.2 |
+| Runtime | **PyTorch** | 2.5.1 |
+| Tokenization | **SentencePiece** (T5 tokenizer) | 0.2.1 in requirements |
+| Data | **Pandas**, **scikit-learn** | 2.1.3 / 1.3.2 |
+| Utilities | **requests**, **python-dotenv** | — |
+
+### Operations & orchestration
+
+| Concern | Technology |
+|---------|------------|
+| Containers | **Docker** (`Dockerfile`, `.dockerignore`) |
+| Local orchestration | **Docker Compose** (Airflow official stack: **Postgres**, **Redis**, **CeleryExecutor**) |
+| Workflow scheduling | **Apache Airflow** 2.10.4 |
+| Container orchestration | **Kubernetes** (Deployment, Service, HPA, monitoring Deployments) |
+| CI/CD | **GitHub Actions** (`.github/workflows/ci-cd.yaml`) |
+| Cloud CLI | **DigitalOcean `doctl`** (deploy job) |
+| Metrics | **Prometheus** + **prometheus-client** |
+| Dashboards | **Grafana** (provisioning YAML + dashboard JSON) |
+| Experiment tracking | **MLflow** (dependency + local URI convention) |
+
+---
+
+## Repository layout (actual tree)
+
 ```
 e-commerce-ad-creative-generator-UTChairman/
-├── .github/
-│   └── workflows/
-│       └── ci-cd.yaml              # GitHub Actions CI/CD pipeline
-├── airflow/
-│   ├── dags/                       # Airflow DAG definitions (copied to /dags)
-│   ├── logs/                       # Airflow execution logs
-│   └── webserver_config.py         # Airflow web configuration
-├── dags/                           # Active Airflow DAGs
-│   ├── data_ingestion_dag.py      # Daily data validation pipeline
-│   └── model_training_dag.py      # Weekly model training pipeline
+├── .github/workflows/ci-cd.yaml    # Lint, smoke test, build/push, deploy
+├── airflow/                        # Airflow config + duplicate DAG copies
+│   ├── dags/
+│   └── webserver_config.py
+├── dags/                           # DAGs mounted into Airflow in Compose
+│   ├── data_ingestion_dag.py       # Validation, preprocess, stats
+│   └── model_training_dag.py       # Freshness check, training CSV, metadata
 ├── data/
-│   ├── products.csv               # Original product dataset (15 products)
-│   ├── products_processed.csv    # Cleaned and preprocessed data
-│   ├── training_data.csv          # ML training examples
-│   ├── training_metadata.txt     # Training run metadata
-│   └── stats.txt                  # Dataset statistics
+│   ├── products.csv                # Committed sample data
+│   ├── stats.txt / training_metadata.txt  # Pipeline outputs (when run)
 ├── kubernetes/
-│   ├── deployment.yaml            # API deployment (2 replicas)
-│   ├── service.yaml               # LoadBalancer service
-│   ├── hpa.yaml                   # Horizontal Pod Autoscaler
-│   ├── grafana-deployment.yaml    # Grafana monitoring
-│   └── prometheus-deployment.yaml # Prometheus metrics server
+│   ├── deployment.yaml             # API Deployment + probes + resources
+│   ├── service.yaml                # LoadBalancer
+│   ├── hpa.yaml                    # CPU 70%, memory 80%, 2–10 replicas
+│   ├── prometheus-deployment.yaml
+│   └── grafana-deployment.yaml
 ├── monitoring/
-│   ├── grafana/
-│   │   ├── dashboards.yaml        # Dashboard provisioning
-│   │   ├── datasources.yaml       # Prometheus datasource config
-│   │   └── ad-generator-dashboard.json  # Custom dashboard definition
-│   └── prometheus/
-│       └── prometheus-config.yaml # Scrape configuration
-├── mlruns/                        # MLflow experiment tracking
-├── models/                        # T5 model files
-│   └── t5-ad-generator/
+│   ├── prometheus/prometheus-config.yaml   # Scrapes ad-generator-service:80/metrics
+│   └── grafana/                    # datasources, dashboards, JSON dashboard
 ├── src/
-│   ├── api/
-│   │   ├── __init__.py
-│   │   └── main.py                # FastAPI application with metrics
-│   ├── data_pipeline/
-│   │   └── __init__.py
+│   ├── api/main.py                 # FastAPI app + Prometheus
 │   └── model/
-│       ├── __init__.py
-│       ├── train.py               # Model download/setup script
-│       ├── inference.py           # Ad generation logic
-│       └── log_metadata_only.py   # MLflow logging script
-├── .dockerignore                  # Docker build exclusions
-├── .env                           # Environment variables for Airflow
-├── .gitignore                     # Git exclusions
-├── docker-compose.yaml            # Airflow local development setup
-├── Dockerfile                     # Multi-stage container build
-├── requirements.txt               # Python dependencies
-└── README.md                      # This file
+│       ├── inference.py            # T5 load + generate
+│       └── train.py                # Download & save t5-small locally
+├── Dockerfile
+├── docker-compose.yaml             # Airflow local stack
+├── requirements.txt
+└── README.md
 ```
 
----
-
-## 🛠️ Technologies Used
-
-### Machine Learning & AI
-- **Transformers (Hugging Face)** - T5-small model
-- **PyTorch** - Deep learning framework
-- **SentencePiece** - Tokenization
-
-### API & Web Services
-- **FastAPI** - Modern API framework
-- **Uvicorn** - ASGI server
-- **Pydantic** - Data validation
-
-### Data Processing
-- **Pandas** - Data manipulation
-- **NumPy** - Numerical computing
-- **Scikit-learn** - ML utilities
-
-### Orchestration & Workflow
-- **Apache Airflow** - Pipeline orchestration
-- **Docker Compose** - Local multi-container setup
-
-### Containerization & Deployment
-- **Docker** - Containerization
-- **Kubernetes** - Container orchestration
-- **DigitalOcean DOKS** - Managed Kubernetes
-
-### Monitoring & Observability
-- **Prometheus** - Metrics collection and storage
-- **Grafana** - Metrics visualization with alerting
-- **Slack** - Alert notifications
-- **prometheus-client** - Python metrics library
-
-### CI/CD & Version Control
-- **GitHub Actions** - CI/CD pipeline (ready)
-- **Git** - Version control
-
-### Experiment Tracking
-- **MLflow** - Model versioning and tracking
+**Note:** `models/` and most generated `*.csv` files are **gitignored**; clone the repo and run `python src/model/train.py` (or supply your own model directory) before starting the API.
 
 ---
 
-## 🚀 Quick Start
+## API reference
+
+Base URL: local `http://localhost:8000` when running Uvicorn; cloud URL depends on your LoadBalancer.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/` | Service info + `model_loaded` flag |
+| `GET` | `/health` | Liveness/readiness; **503** if model failed to load |
+| `POST` | `/generate` | JSON body: `product_name`, `description`, optional `max_length` (default 128) |
+| `GET` | `/metrics` | Prometheus text exposition |
+
+**Example**
+
+```bash
+curl -s -X POST "http://localhost:8000/generate" \
+  -H "Content-Type: application/json" \
+  -d '{"product_name":"Wireless Gaming Headset","description":"ANC, 7.1 surround","max_length":128}'
+```
+
+**Instrumented metrics (non-exhaustive)**
+
+- `api_requests_total{endpoint,status}` — Counter
+- `api_request_latency_seconds` — Histogram (generation path)
+- `generation_success_total` / `generation_failure_total` — Counters
+
+---
+
+## Kubernetes & scaling (what the manifests encode)
+
+- **Deployment** (`kubernetes/deployment.yaml`): container image for the API, env e.g. `MODEL_PATH`, **liveness** and **readiness** HTTP probes on `/health`, CPU/memory **requests** and **limits**.
+- **Service** (`kubernetes/service.yaml`): `type: LoadBalancer`, port **80** → application **8000**.
+- **HPA** (`kubernetes/hpa.yaml`): **minReplicas 2**, **maxReplicas 10**, targets **70% CPU** and **80% memory** utilization.
+
+This pattern is portable to other managed Kubernetes offerings (EKS, GKE, AKS) with minimal edits to cloud-specific annotations or ingress.
+
+---
+
+## Observability
+
+- **Application:** `prometheus_client` registers metrics in-process; `/metrics` follows Prometheus exposition format.
+- **Prometheus:** `monitoring/prometheus/prometheus-config.yaml` defines scrape interval (e.g. **15s**) and static target **`ad-generator-service:80`** with `metrics_path: '/metrics'`.
+- **Grafana:** Datasource and dashboard provisioning under `monitoring/grafana/` (dashboard JSON as code).
+
+**Operational takeaway:** You can explain **RED**-style signals (rate, errors, duration) from counters and histograms, and how dashboards/alerts close the loop for on-call or SRE-style ownership.
+
+---
+
+## CI/CD pipeline (GitHub Actions)
+
+File: `.github/workflows/ci-cd.yaml`
+
+1. **On `push` / `pull_request` to `main`**
+   - Checkout, Python **3.12**, `pip install` requirements.
+   - **flake8**: strict fail on syntax/undefined-name classes; additional rules as warnings.
+   - **Smoke test:** `import fastapi`, `import transformers`.
+
+2. **On `push` to `main` only** (after tests)
+   - **Docker Buildx** build and push to Docker Hub (`DOCKER_USERNAME` / `DOCKER_PASSWORD` secrets).
+   - Tags: date-time tag + `latest`; optional registry cache for faster builds.
+
+3. **Deploy job**
+   - Install **`doctl`** with `DIGITALOCEAN_ACCESS_TOKEN`.
+   - Save kubeconfig for cluster **`ad-generator-cluster`**.
+   - `kubectl apply` for `deployment.yaml`, `service.yaml`, `hpa.yaml`.
+   - **`kubectl rollout restart`** and **`kubectl rollout status`** for verification.
+
+**Interview angle:** Articulate trade-offs — e.g. why restart after apply, how to migrate to GitOps (Argo CD / Flux), and how secrets should be externalized (Kubernetes Secrets, sealed secrets, or cloud secret managers) instead of baking into images.
+
+---
+
+## Local development
 
 ### Prerequisites
-- Python 3.12+
-- Docker Desktop
-- kubectl (Kubernetes CLI)
-- Git
-- DigitalOcean account (for cloud deployment)
 
-### Local Development Setup
+- **Python 3.12+**
+- **Docker Desktop** (for Airflow Compose and optional local K8s)
+- **kubectl** (optional, for manifest validation or remote clusters)
 
-#### 1. Clone the Repository
+### Python environment and model artifacts
+
 ```bash
-git clone https://github.com/MLOPS-Fall-2025/e-commerce-ad-creative-generator-UTChairman.git
-cd e-commerce-ad-creative-generator-UTChairman
-```
-
-#### 2. Create Virtual Environment
-```bash
-python -m venv venv
-source venv/Scripts/activate  # Windows Git Bash
-# On Linux/Mac: source venv/bin/activate
-```
-
-#### 3. Install Dependencies
-```bash
-python -m pip install --upgrade pip
-pip install sentencepiece --only-binary :all:
+python -m venv .venv
+.venv\Scripts\activate   # Windows
+pip install -U pip
+pip install sentencepiece --only-binary :all:   # avoids build issues on some platforms
 pip install -r requirements.txt
-```
-
-#### 4. Download the Model
-```bash
 python src/model/train.py
 ```
 
-#### 5. Run API Locally
+### Run the API
+
 ```bash
 uvicorn src.api.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Access at: http://localhost:8000/docs
+Open **Swagger UI:** [http://localhost:8000/docs](http://localhost:8000/docs)
 
----
+### Run Airflow (Docker Compose)
 
-## 📡 API Documentation
-
-### Endpoints
-
-| Endpoint | Method | Description | Response Time |
-|----------|--------|-------------|---------------|
-| `/` | GET | API info and health status | <50ms |
-| `/health` | GET | Kubernetes health probe | <50ms |
-| `/generate` | POST | Generate ad creative | 200-500ms |
-| `/metrics` | GET | Prometheus metrics | <50ms |
-
-### Example API Usage
-
-#### Generate Ad Creative
 ```bash
-curl -X POST "http://159.89.216.143/generate" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "product_name": "Wireless Gaming Headset",
-    "description": "Premium noise-cancelling headset with 7.1 surround sound",
-    "max_length": 128
-  }'
-```
-
-**Response:**
-```json
-{
-  "product_name": "Wireless Gaming Headset",
-  "generated_ad": "Wireless Gaming Headset! Premium noise-cancelling headset with 7.1 surround sound. Experience immersive audio quality. Get yours today!",
-  "generation_time": 0.347
-}
-```
-
-#### Health Check
-```bash
-curl http://159.89.216.143/health
-```
-
-**Response:**
-```json
-{
-  "status": "healthy"
-}
-```
-
-#### Get Metrics
-```bash
-curl http://159.89.216.143/metrics
-```
-
-**Response (Prometheus format):**
-```
-# HELP api_requests_total Total API requests
-# TYPE api_requests_total counter
-api_requests_total{endpoint="/",status="success"} 145.0
-api_requests_total{endpoint="/generate",status="success"} 1247.0
-api_requests_total{endpoint="/health",status="success"} 892.0
-# HELP generation_success_total Successful generations
-# TYPE generation_success_total counter
-generation_success_total 1247.0
-...
-```
-
----
-
-## 📊 Monitoring & Observability
-
-### Live Monitoring Stack
-
-**Prometheus (Metrics Collection):** http://45.55.101.2
-- Scraping metrics every 15 seconds
-- Storing time-series data
-- Query interface available
-- Data retention: 15 days
-
-**Grafana (Dashboards & Alerts):** http://159.89.218.29
-- **Login:** admin / admin123
-- **Dashboard:** "Ad Generator API Metrics"
-- **Real-time visualization of:**
-  - Total API requests (counter)
-  - Request rate per minute (graph)
-  - Successful vs failed generations (stats)
-  - API latency 95th percentile (graph)
-- **Auto-refresh:** Every 5 seconds
-- **Alerts configured:**
-  - ⚠️ High API Failure Rate (> 0.5 failures/min)
-  - ⚠️ High API Latency (95th percentile > 2s)
-- **Alert channel:** Slack notifications to team workspace
-
-**API Metrics Endpoint:** http://159.89.216.143/metrics
-- Prometheus-format metrics
-- **Available metrics:**
-  - `api_requests_total` - Total requests by endpoint and status
-  - `api_request_latency_seconds` - Request latency histogram
-  - `generation_success_total` - Successful ad generations
-  - `generation_failure_total` - Failed ad generations
-
-### Monitoring Architecture
-```
-API (Port 8000) 
-    ↓ Exposes /metrics
-Prometheus (Port 9090) 
-    ↓ Scrapes & stores metrics every 15s
-Grafana (Port 3000) 
-    ↓ Visualizes metrics & triggers alerts
-Slack Webhook
-    ↓ Receives alert notifications
-Team Workspace
-```
-
-### Key Metrics Tracked
-- **Request Volume:** Total API calls over time
-- **Success Rate:** Percentage of successful generations
-- **Latency:** p50, p95, p99 response times
-- **Error Rate:** Failed requests by endpoint
-- **Throughput:** Requests per minute
-
-### Alert Rules
-1. **High Failure Rate Alert:**
-   - Trigger: > 0.5 failures per minute
-   - Action: Immediate Slack notification
-   - Severity: Warning
-   
-2. **High Latency Alert:**
-   - Trigger: 95th percentile > 2 seconds
-   - Action: Immediate Slack notification
-   - Severity: Warning
-
----
-
-## 🧪 MLflow Experiment Tracking
-
-**MLflow Tracking (Local):**
-- Tracking URI: `file:./mlruns`
-- Experiments stored locally in ./mlruns directory
-- Run `mlflow ui --host 0.0.0.0 --port 5000` to view
-
-**Logged Information:**
-- **Model parameters:** vocab_size, d_model, num_layers
-- **Model metrics:** size (230.83 MB), parameter count (60.5M)
-- **Training artifacts:** model files, config, tokenizer
-- **Tags:** stage=production, deployment=kubernetes, author=UTChairman
-
-**Example experiment run:**
-- **Experiment:** ad-generator-training
-- **Run ID:** 55e47517c8fd4e2ca3a0a33e5bfeb1ab
-- **Model:** T5-small (242M parameters)
-- **Artifacts:** Complete model directory with weights and config
-
-**View experiments locally:**
-```bash
-mlflow ui --host 0.0.0.0 --port 5000
-# Access at http://localhost:5000
-```
-
----
-
-## 🔄 Data Pipeline (Apache Airflow)
-
-### Running Airflow Locally
-```bash
-# Start Airflow with Docker Compose
 docker compose up -d
-
-# Access Airflow UI
-# URL: http://localhost:8080
-# Username: airflow
-# Password: airflow
-
-# Stop Airflow
-docker compose down
 ```
 
-### DAG 1: Data Ingestion Pipeline
-
-**Schedule:** Daily at midnight  
-**Tags:** `data`, `etl`, `preprocessing`
-
-**Tasks:**
-1. **validate_data** - Quality checks on product data
-   - Validates 15 required fields
-   - Checks for missing values
-   - Verifies data types
-   - Detects duplicates
-
-2. **preprocess_data** - Data cleaning and feature engineering
-   - Strips whitespace
-   - Removes duplicates
-   - Creates text length features
-   - Generates word count metrics
-
-3. **generate_statistics** - Dataset analysis
-   - Calculates category distribution
-   - Computes description statistics
-   - Generates summary report
-
-**Outputs:**
-- `data/products_processed.csv` - Cleaned dataset
-- `data/stats.txt` - Statistical summary
-
-### DAG 2: Model Training Pipeline
-
-**Schedule:** Weekly (Sundays at midnight)  
-**Tags:** `model`, `training`, `mlops`
-
-**Tasks:**
-1. **check_data_freshness** - Validates data age
-   - Checks last modification time
-   - Warns if data > 7 days old
-
-2. **prepare_training_data** - Creates ML training examples
-   - Formats input/target pairs
-   - Categorizes by product type
-   - Saves to training CSV
-
-3. **log_training_metadata** - Tracks training runs
-   - Records timestamps
-   - Logs data sources
-   - Documents model version
-
-**Outputs:**
-- `data/training_data.csv` - ML-ready dataset
-- `data/training_metadata.txt` - Training metadata
+Use the Airflow UI (default port **8080** per Compose file) to enable and trigger DAGs. DAG files live under `dags/` and data under `data/` as mounted volumes.
 
 ---
 
-## 🐳 Docker
+## Airflow DAGs (operational semantics)
 
-### Docker Hub
-**Repository:** https://hub.docker.com/r/umartanvir/ad-generator-api
+### `data_ingestion_pipeline` (`dags/data_ingestion_dag.py`)
 
-### Available Images
-- `umartanvir/ad-generator-api:latest` - Latest stable version
-- `umartanvir/ad-generator-api:v3` - Production version (T5 with legacy tokenizer)
-- `umartanvir/ad-generator-api:v2` - Previous version
+- Validates **`products.csv`**: required columns, nulls, duplicates, non-empty text fields.
+- Preprocesses: strip whitespace, dedupe by `product_id`, feature-style columns (e.g. text length).
+- Writes processed outputs and statistics under the Airflow-mounted data path.
 
-### Local Docker Commands
-```bash
-# Pull the image
-docker pull umartanvir/ad-generator-api:v3
+### `model_training_pipeline` (`dags/model_training_dag.py`)
 
-# Run locally
-docker run -p 8000:8000 umartanvir/ad-generator-api:v3
-
-# Build new version
-docker build -t umartanvir/ad-generator-api:v4 .
-
-# Push to Docker Hub
-docker push umartanvir/ad-generator-api:v4
-```
-
-### Multi-Stage Dockerfile
-The Dockerfile uses multi-stage builds for optimization:
-1. **Base Stage:** System dependencies (cmake, build-essential)
-2. **Dependencies Stage:** Python packages
-3. **Final Stage:** Application code + models
-
-**Image Size:** ~3-4 GB (includes PyTorch CPU + T5 model)
+- Checks freshness of **`products_processed.csv`** (warns if older than 7 days).
+- Builds supervised **input/target** rows consistent with the runtime prompt pattern.
+- Emits **`training_data.csv`** and **`training_metadata.txt`**.
 
 ---
 
-## ☸️ Kubernetes Deployment
+## Docker image
 
-### Local Kubernetes (Docker Desktop)
-```bash
-# Enable Kubernetes in Docker Desktop Settings
+- **Base:** `python:3.12-slim` with compiler toolchain for native dependencies.
+- **PyTorch:** CPU wheel from PyTorch index in `Dockerfile` (suitable for typical cluster nodes without GPUs).
+- **Runtime command:** `uvicorn src.api.main:app --host 0.0.0.0 --port 8000`
 
-# Deploy all services
-kubectl apply -f kubernetes/deployment.yaml
-kubectl apply -f kubernetes/service.yaml
-kubectl apply -f kubernetes/hpa.yaml
-
-# Check status
-kubectl get pods
-kubectl get services
-kubectl get hpa
-
-# Port forward to access locally
-kubectl port-forward service/ad-generator-service 8000:80
-```
-
-### Cloud Kubernetes (DigitalOcean)
-```bash
-# Download kubeconfig from DigitalOcean
-# https://cloud.digitalocean.com/kubernetes
-
-# Set KUBECONFIG
-export KUBECONFIG=~/.kube/config-do
-
-# Deploy application
-kubectl apply -f kubernetes/deployment.yaml
-kubectl apply -f kubernetes/service.yaml
-kubectl apply -f kubernetes/hpa.yaml
-
-# Deploy monitoring
-kubectl apply -f kubernetes/prometheus-deployment.yaml
-kubectl apply -f kubernetes/grafana-deployment.yaml
-
-# Verify deployment
-kubectl get pods
-kubectl get services
-kubectl get hpa
-
-# Check logs
-kubectl logs -f deployment/ad-generator-api
-```
-
-### Kubernetes Resources
-
-**Deployment:**
-- **Replicas:** 2 (high availability)
-- **Strategy:** RollingUpdate
-- **Resources:**
-  - Requests: 200m CPU, 256Mi memory
-  - Limits: 500m CPU, 1Gi memory
-- **Health Checks:**
-  - Liveness: GET /health every 10s
-  - Readiness: GET /health every 5s
-
-**Service:**
-- **Type:** LoadBalancer
-- **Port:** 80 (external) → 8000 (container)
-- **External IP:** Assigned by cloud provider
-
-**HPA (Horizontal Pod Autoscaler):**
-- **Min Replicas:** 2
-- **Max Replicas:** 10
-- **CPU Target:** 70%
-- **Memory Target:** 80%
+**Note:** Align **SentencePiece** versions between local `requirements.txt` and `Dockerfile` if you hit tokenizer/runtime mismatches in CI vs laptop.
 
 ---
 
-## 🔧 Development Workflow
+## Security & production hardening (recommended next steps)
 
-### Making Changes
+This repository prioritizes **teaching and demonstration**. For real production workloads, reviewers often expect discussion of:
 
-1. **Develop locally**
-```bash
-# Make code changes
-# Test locally
-uvicorn src.api.main:app --reload
-```
+- **Secrets:** Registry credentials, kube tokens, and Grafana admin passwords via **Secrets** / vault integration — not committed to git.
+- **TLS:** Terminate HTTPS at ingress or cloud load balancer.
+- **AuthN/Z on APIs:** API keys, OAuth2, or mTLS for `/generate`.
+- **Rate limiting & quotas:** Protect inference endpoints from abuse.
+- **SBOM & image scanning:** Trivy, Grype, or registry-native scanning in CI.
+- **NetworkPolicy:** Restrict pod-to-pod traffic in cluster.
 
-2. **Build Docker image**
-```bash
-docker build -t umartanvir/ad-generator-api:v4 .
-```
-
-3. **Test container locally**
-```bash
-docker run -p 8000:8000 umartanvir/ad-generator-api:v4
-# Test at http://localhost:8000/docs
-```
-
-4. **Push to Docker Hub**
-```bash
-docker push umartanvir/ad-generator-api:v4
-```
-
-5. **Update Kubernetes**
-```bash
-# Edit kubernetes/deployment.yaml
-# Change image tag to :v4
-
-kubectl apply -f kubernetes/deployment.yaml
-kubectl rollout restart deployment/ad-generator-api
-```
-
-6. **Verify deployment**
-```bash
-kubectl rollout status deployment/ad-generator-api
-kubectl get pods
-```
+Mentioning these in interviews alongside what is already implemented signals **mature production thinking**.
 
 ---
 
-## 🐛 Troubleshooting
+## Suggested talking points (interviews)
 
-### Pods stuck in Pending
-```bash
-kubectl describe pod <pod-name>
-# Check Events section for resource issues
-# Solution: Reduce CPU/memory requests in deployment.yaml
-```
-
-### Model fails to load in container
-```bash
-kubectl logs <pod-name>
-# Check for missing dependencies
-# Solution: Ensure sentencepiece is in requirements.txt
-```
-
-### Service not accessible
-```bash
-kubectl get services
-# Wait for EXTERNAL-IP (2-3 minutes on cloud)
-# Check if LoadBalancer is provisioning
-```
-
-### Grafana can't connect to Prometheus
-```bash
-# Verify Prometheus is running
-kubectl get pods | grep prometheus
-
-# Check Prometheus targets
-# Go to http://<prometheus-ip>:9090/targets
-# ad-generator-api should be "UP"
-
-# In Grafana datasource, use:
-# http://prometheus:80 (internal cluster DNS)
-```
-
-### Airflow DAGs not appearing
-```bash
-# Check DAG files are in /dags folder (not /airflow/dags)
-# Restart Airflow
-docker compose restart
-
-# Check logs
-docker compose logs -f airflow-scheduler
-```
-
-### Slack alerts not working
-```bash
-# In Grafana, test the contact point
-# Check Slack webhook URL is correct
-# Verify Slack app has proper permissions
-# Check alert rules are enabled
-```
+1. **Why Prometheus in the app process?** Low-latency, pull-based metrics; standard histograms for SLO-style latency analysis.
+2. **Why HPA on CPU and memory?** Simple signals for stateless inference; custom metrics (e.g. queue depth) could refine scaling.
+3. **Why Airflow for batch and K8s for serving?** Separation of **throughput-oriented batch** vs **latency-sensitive online** paths — common enterprise pattern.
+4. **What would fine-tuning change?** Add a training job (GPU node pool or managed training), write artifacts to object storage, promote versions via CI and staged Deployments (canary / blue-green).
 
 ---
 
-## 💰 Cost Management
+## Troubleshooting (short)
 
-### Current Monthly Costs
-- **DigitalOcean Kubernetes:** $24/month
-  - 2 nodes @ $12/month each
-- **LoadBalancers:** Included
-- **Total:** ~$24/month
-
-### Free Credits
-- **DigitalOcean:** $200 credit
-- **Duration:** 8+ months free hosting
-
-### Cost Optimization Tips
-1. **Scale down during development**
-```bash
-   kubectl scale deployment ad-generator-api --replicas=1
-```
-
-2. **Use smaller node sizes**
-   - Current: 2GB RAM / 1 vCPU
-   - Can use: 1GB RAM nodes for testing
-
-3. **Delete cluster when not in use**
-```bash
-   # Destroy cluster via DigitalOcean dashboard
-   # Rebuild anytime with saved manifests
-```
-
-4. **Stop Airflow when not needed**
-```bash
-   docker compose down
-```
+| Symptom | Likely cause | Direction |
+|---------|--------------|-----------|
+| `503` on `/health` | `models/t5-ad-generator` missing or load error | Run `train.py`, check logs at startup |
+| Pods **Pending** | Insufficient cluster resources | Lower requests in `deployment.yaml` or resize nodes |
+| Grafana no data | Prometheus target down or wrong Service DNS | Verify `kubectl get svc`, Prometheus **Targets** UI |
+| DAGs missing in UI | Wrong volume path for DAG folder | Confirm Compose mounts and `dags/` path |
 
 ---
 
-## 🎯 Project Status
+## Author & context
 
-### ✅ Completed Features
-
-**Core MLOps Pipeline:**
-- ✅ T5 ML Model for ad generation
-- ✅ REST API with FastAPI
-- ✅ Docker containerization
-- ✅ Cloud Kubernetes deployment (DigitalOcean)
-- ✅ Prometheus metrics collection
-- ✅ Grafana live dashboards with Slack alerts
-- ✅ Apache Airflow data pipelines (2 DAGs)
-- ✅ MLflow experiment tracking (local)
-- ✅ Health checks and monitoring
-- ✅ Horizontal Pod Autoscaler
-- ✅ LoadBalancer with public IP
-
-**DevOps Best Practices:**
-- ✅ Clean Git repository structure
-- ✅ Comprehensive documentation
-- ✅ Docker Hub image publication
-- ✅ Kubernetes manifests
-- ✅ Multi-stage Dockerfile
-- ✅ Environment configuration
-- ✅ .gitignore for large files
-
-**Data Pipeline:**
-- ✅ Data validation DAG (daily)
-- ✅ Model training preparation DAG (weekly)
-- ✅ Automated preprocessing
-- ✅ Statistics generation
-
-**Monitoring:**
-- ✅ Real-time metrics dashboards
-- ✅ Request/latency tracking
-- ✅ Success/failure monitoring
-- ✅ Auto-refresh dashboards (5s)
-- ✅ Slack alert notifications
-
-### 🔄 Ready But Not Deployed
-- 🔄 CI/CD with GitHub Actions (requires billing setup)
-- 🔄 Model fine-tuning on custom data
-
-### 📈 Future Enhancements
-- ⏳ Advanced alerting rules (PagerDuty, email)
-- ⏳ A/B testing framework
-- ⏳ Rate limiting
-- ⏳ API authentication
-- ⏳ Multi-region deployment
-- ⏳ Database integration
-- ⏳ Caching layer (Redis)
+- **Author:** UTChairman  
+- **Context:** MLOps coursework / portfolio project (Fall 2025)  
+- **Intent:** Demonstrate **end-to-end** skills from **model serving** through **cloud deployment**, **observability**, and **automation**.
 
 ---
 
-## 📚 Documentation
+## License
 
-### Key Files
-- `README.md` - This file (project documentation)
-- `requirements.txt` - Python dependencies
-- `Dockerfile` - Container build instructions
-- `docker-compose.yaml` - Airflow local setup
-- `kubernetes/*.yaml` - K8s deployment manifests
-
-### API Documentation
-- **Interactive Docs:** http://159.89.216.143/docs
-- **OpenAPI Spec:** http://159.89.216.143/openapi.json
-
-### Monitoring Dashboards
-- **Grafana:** http://159.89.218.29
-- **Prometheus:** http://45.55.101.2
+Educational / portfolio use. See course or repository policy for redistribution.
 
 ---
 
-## 🤝 Contributing
+## Acknowledgments
 
-This is an educational project for MLOPS Fall 2025 coursework.
+- **Hugging Face Transformers** and **PyTorch** communities  
+- **Apache Airflow** Docker Compose reference stack  
+- **Prometheus** and **Grafana** ecosystems  
 
-### Development Setup
-1. Fork the repository
-2. Create a feature branch
-3. Make changes
-4. Test locally
-5. Submit pull request
-
----
-
-## 📄 License
-
-This project is for educational purposes as part of MLOPS Fall 2025 coursework.
-
----
-
-## 📞 Contact
-
-- **GitHub:** [@UTChairman](https://github.com/UTChairman)
-- **Repository:** [e-commerce-ad-creative-generator-UTChairman](https://github.com/MLOPS-Fall-2025/e-commerce-ad-creative-generator-UTChairman)
-- **Docker Hub:** [umartanvir/ad-generator-api](https://hub.docker.com/r/umartanvir/ad-generator-api)
-
----
-
-## 🏆 Project Achievements
-
-- ✅ **Production-ready MLOps pipeline** deployed to cloud
-- ✅ **Live API** serving predictions with <500ms latency
-- ✅ **Real-time monitoring** with Grafana dashboards
-- ✅ **Automated alerts** via Slack integration
-- ✅ **Automated data pipelines** with Apache Airflow
-- ✅ **High availability** with 2 replicas and auto-scaling
-- ✅ **Complete observability** with Prometheus metrics
-- ✅ **Experiment tracking** with MLflow
-- ✅ **Professional documentation** and clean code structure
-
----
-
-**Last Updated:** December 2025  
-**Status:** ✅ Production Ready  
-**Deployment:** 🌐 Live on DigitalOcean Cloud  
-**Monitoring:** 📊 Real-time dashboards active  
-**Alerting:** 🚨 Slack notifications enabled
-
----
-
-## 🎓 Academic Integrity Statement
-
-This project was developed as part of the MLOPS Fall 2025 course. All code, documentation, and deployment work is original and represents my own learning and implementation of MLOps concepts and practices.
-
----
-
-**⭐ If you find this project helpful, please star the repository!**
+If this project aligns with roles you are hiring for — **MLOps Engineer**, **ML Platform**, **DevOps**, **Cloud Engineer**, **SRE** — the sections **Competency map**, **Architecture**, and **CI/CD** are intended to map directly to job descriptions and technical screens.
